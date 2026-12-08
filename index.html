@@ -1,0 +1,2097 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+  <title>本地 AI 助手</title>
+  <!-- 霞鹜文楷 web 字体：97 个 unicode-range 分片，浏览器按需加载 -->
+  <link rel="stylesheet" href="/fonts/wenkai.css">
+<style>
+  /*
+   * ============================================================
+   * 模糊半径统一上限 12px —— 滚动性能的关键
+   * ------------------------------------------------------------
+   * 实测（Electron / 4K 壁纸 / 40 条对话）：
+   *   24px/18px 大半径   P99 = 40.9ms   长帧 3/70    ← 滚动卡顿
+   *   12px               P99 =  8.5ms   长帧 0/146   ← 流畅，玻璃观感保留
+   *   8px / 4px          P99 ≈  8.5ms   长帧 0/146
+   *
+   * 原因：高斯模糊的采样成本随半径平方增长。24px 半径在 950k px² 的
+   * 外壳上每帧要采样上亿像素，浏览器只能回退到「整屏重绘」的慢路径。
+   * 12px 以内即可走 GPU 快速路径，视觉上依然是明显的磨砂玻璃。
+   * ============================================================ */
+  /* ==========================================================
+     macOS Sonoma 界面 路 鍗曚竴鏉冨▉鏍峰紡琛?     设计令牌 鈫?鍩虹 鈫?外壳 鈫?渚ф爮 鈫?主区 鈫?娑堟伅 鈫?法律库?     鈫?闃呰鍣?鈫?动效 鈫?深色模式
+     ========================================================== */
+
+  /* ---------------- 设计令牌 ---------------- */
+  :root {
+    color-scheme: light dark;
+
+    /* 鑳屾櫙涓庤〃闈?*/
+    --bg: #eceef2;
+    --bg-deep: #e3e5ea;
+    --side: rgba(246, 247, 250, .82);
+    --panel: rgba(255, 255, 255, .72);
+    --content: #ffffff;
+    --card: #ffffff;
+    --raise: #ffffff;
+    --fill-1: rgba(0, 0, 0, .045);
+    --fill-2: rgba(0, 0, 0, .075);
+    --input-bg: rgba(255, 255, 255, .9);
+
+    /* 线条 */
+    --line: rgba(0, 0, 0, .07);
+    --line-strong: rgba(0, 0, 0, .12);
+    --card-line: #ececf0;
+    --card-line-hover: #dcdce3;
+
+    /* 文字 */
+    --text: #1d2126;
+    --text-2: #4a5260;
+    --muted: #868e9c;
+    --faint: #b4bbc6;
+    --law-ink: #2b3242;        /* 法规正文 */
+    --law-ink-soft: #55606f;
+
+    /* macOS 绯荤粺鑹?*/
+    --blue: #007AFF;
+    --blue-hover: #0071E3;
+    --green: #34C759;
+    --orange: #FF9500;
+    --red: #FF3B30;
+    --gray: #8E8E93;
+
+    --accent: var(--blue);
+    --accent-hover: var(--blue-hover);
+    --accent-soft: rgba(0, 122, 255, .10);
+    --accent-line: rgba(0, 122, 255, .28);
+
+    /* 姘旀场 */
+    --user-bg: linear-gradient(160deg, #2B9CFF 0%, #007AFF 48%, #0062E1 100%);
+    --user-ink: #ffffff;
+    --bot-bg: #ffffff;
+
+    /* 鍦嗚 */
+    --radius: 14px;
+    --radius-lg: 20px;
+    --radius-md: 12px;
+    --radius-sm: 9px;
+
+    /* 阴影 */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .05), 0 1px 1px rgba(0, 0, 0, .03);
+    --shadow: 0 4px 14px rgba(0, 0, 0, .07), 0 1px 3px rgba(0, 0, 0, .05);
+    --shadow-lg: 0 18px 48px rgba(0, 0, 0, .14), 0 4px 12px rgba(0, 0, 0, .07);
+    --shadow-card: 0 1px 2px rgba(16, 20, 30, .04);
+    --shadow-card-hover: 0 4px 12px rgba(16, 20, 30, .09), 0 1px 2px rgba(16, 20, 30, .05);
+    --shadow-bot: 0 1px 2px rgba(16, 20, 30, .045), 0 2px 8px rgba(16, 20, 30, .035);
+
+    /* 动效曲线 */
+    --ease: cubic-bezier(.4, 0, .2, 1);
+    --ease-out: cubic-bezier(.2, .8, .3, 1);
+    --spring: cubic-bezier(.32, .72, 0, 1);
+
+    --sidebar-w: 268px;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+               "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+    /* 法条正文：霞鹜文楷（专为屏幕阅读设计，比仿宋在 1080p 下清晰得多）
+       字体链：系统安装的霞鹜文楷 → 内嵌 woff2 → 宋体 → 雅黑 → 衬线兜底 */
+    --font-law: "LXGW WenKai GB", "LXGW WenKai", "霞鹜文楷", "LXGW WenKai Screen",
+                "SimSun", "宋体", "Microsoft YaHei", "仿宋", serif;
+    --font-kai: "LXGW WenKai GB", "LXGW WenKai", "KaiTi", "楷体", "SimSun", serif;
+    --font-hei: "SimHei", "黑体", STHeiti, "Microsoft YaHei", sans-serif;
+  }
+
+  /* ---------------- 鍩虹 ---------------- */
+  * { box-sizing: border-box; }
+  * { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+
+  html, body {
+    height: 100%; margin: 0;
+    font-family: var(--font-ui);
+    font-size: 14px;
+    color: var(--text);
+    /* 背景由下面的 html[data-bgmode=...] 瑙勫垯缁熶竴鎺у埗锛堢櫧搴?渐变/壁纸锛?*/
+    background-color: var(--bg);
+    /* ⚠️ 这三条必须保留：4K 壁纸(3840脳2160)濡傛灉涓?cover锛?       浼氭寜鍘熷灏哄浠庡乏涓婅閾哄紑銆佸彧闇插嚭寰堝皬涓€鍧楃函鑹诧紝鐪嬭捣鏉ュ儚銆屽绾告病鐢熸晥銆?*/
+    background-size: cover;
+    background-position: center center;
+    background-repeat: no-repeat;
+    background-attachment: fixed;
+    overflow: hidden;
+  }
+
+  /* Electron 鐙珛绐楀彛妯″紡锛?     Windows 鍘熺敓绐楀彛鏄€愮洿瑙掋€戠殑锛堣祫婧愮鐞嗗櫒/Edge/VS Code 閮藉姝わ級锛?     鎵€浠ヨ繖閲屼笉鑳界敤鍦嗚 鈥斺€?鍚﹀垯灏辨槸銆岀洿瑙掔獥鍙ｅ涓€涓渾瑙掑唴瀹广€嶏紝瑙嗚鐭涚浘銆?     方案 B锛氭斁寮冨渾瑙掞紝绐楀彛鍜屽唴瀹归兘鐩磋锛屽共鍑€鍒╄惤锛屼篃绗﹀悎 Windows 涔犳儻銆?*/
+  body.electron #app-shell {
+    inset: 0;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+  }
+  /* Electron 涓?body 涔熶笉闇€瑕佸渾瑙掑拰閫忔槑锛堢敤涓嶉€忔槑鑳屾櫙锛岄伩鍏?Windows
+     transparent 绐楀彛鐨勬€ц兘/鍏煎闂锛?*/
+  body.electron {
+    background-color: #fff;
+    border-radius: 0;
+    overflow: hidden;
+  }
+
+  /* 鏈夊绾告椂锛氬澹虫洿閫忔槑锛岃壁纸閫忓嚭鏉?     ⚠️ 浼樺厛绾ф敞鎰忥細杩欓噷鐢?html[data-bgmode="image"] 閫夋嫨鍣紝
+     鐗瑰紓鎬?0,2,1,0锛屽繀椤婚珮浜庝笅闈?body.has-wallpaper 鐨?0,2,2,0锛?     鎵€浠ュ绾哥湡姝ｇ敓鏁堢殑瑙勫垯鍐欏湪鍚庨潰鐨?image 模式块里（带 !important 淇濇姢锛夈€?*/
+  body.has-wallpaper #app-shell {
+    background: rgba(255, 255, 255, .52);
+  }
+  @media (prefers-color-scheme: dark) {
+    body.has-wallpaper #app-shell {
+      background: rgba(28, 28, 30, .58);
+    }
+  }
+
+  /* ==========================================================
+     背景模式
+     ----------------------------------------------------------
+     data-bgmode 鐢?app.js 写在 <html> 上：
+       plain    绾櫧锛堥粯璁わ紝鏈€淇濋櫓锛?       gradient 鍘熸湁鐨勬煍鍜屾笎鍙?       image    壁纸锛堥厤 --wallpaper 鍙橀噺锛?
+     鍙鎬ф牳蹇冿細壁纸涓婂彔涓€灞?--wp-dim-color 閬僵銆?     閬僵寮哄害鐢辫缃噷鐨勩€岄伄缃┿€嶆粦鍧楁帶鍒讹紙0-100%锛夈€?     ========================================================== */
+  html { --wp-dim: .72; }
+
+  html[data-bgmode="plain"] body {
+    background-image: none;
+    background-color: #ffffff;
+  }
+  html[data-bgmode="gradient"] body {
+    background-image:
+      radial-gradient(1200px 800px at 12% -10%, #dfe8f6 0%, transparent 55%),
+      radial-gradient(1000px 700px at 92% 8%, #ece2f3 0%, transparent 50%),
+      radial-gradient(900px 700px at 50% 115%, #e2f0ea 0%, transparent 55%);
+    /* 渐变涓嶉渶瑕?cover 鎷変几锛屾仮澶嶉粯璁?*/
+    background-size: auto;
+    background-attachment: fixed;
+  }
+  html[data-bgmode="image"] body {
+    background-image: var(--wallpaper), none;
+    background-size: cover;
+    background-position: center center;
+    background-repeat: no-repeat;
+    background-attachment: fixed;
+  }
+
+  /* 壁纸閬僵灞傦細鍘嬪湪壁纸涓娿€佺獥鍙ｅ唴瀹逛箣涓?     ----------------------------------------------------------
+     鍙礋璐ｃ€屾ā绯婂绾哥粏鑺傘€? 涓€鐐圭偣鍘嬫殫锛?     鐪熸鐨勫彲阅读€х敱 #side / #main 鐨勫崐閫忔槑搴曟壙鎷咃紙瑙佷笅鏂?image 妯″紡瑙勫垯锛夈€?     鎵€浠ヨ繖閲屼笉鍐嶅彔鍔犻珮涓嶉€忔槑鐧斤紝鍚﹀垯浼氬拰内容灞傞噸澶嶇█閲婂绾搞€?     ---------------------------------------------------------- */
+  html[data-bgmode="image"] body::before {
+    content: "";
+    position: fixed; inset: 0;
+    background: rgba(255, 255, 255, calc(var(--wp-dim) * .30));
+    backdrop-filter: blur(var(--wp-blurpx, 0px));
+    -webkit-backdrop-filter: blur(var(--wp-blurpx, 0px));
+    z-index: -1;
+    pointer-events: none;
+  }
+  @media (prefers-color-scheme: dark) {
+    html[data-bgmode="image"] body::before {
+      background: rgba(0, 0, 0, calc(var(--wp-dim) * .40));
+    }
+  }
+
+  /* 壁纸妯″紡涓嬶紝澶栧３鏈韩鍐嶆贰涓€鐐癸紝璁╁绾歌兘閫忓嚭鏉?*/
+  /* 壁纸全局覆盖：外壳近乎透明，折射交给 liquid-glass.js；关闭时退回磨砂保证可读 */
+  html[data-bgmode="image"] #app-shell {
+    background: rgba(255, 255, 255, .10);
+  }
+  html[data-bgmode="image"][data-lg="off"] #app-shell {
+    background: rgba(255, 255, 255, .48);
+  }
+  @media (prefers-color-scheme: dark) {
+    html[data-bgmode="image"] #app-shell {
+      background: rgba(20, 20, 24, .16);
+    }
+    html[data-bgmode="image"][data-lg="off"] #app-shell {
+      background: rgba(28, 28, 30, .56);
+    }
+  }
+
+  /* ==========================================================
+     外观设置面板
+     ========================================================== */
+  #appearance-sec .opt-title {
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .appearance-chev {
+    border: 0; background: none; cursor: pointer;
+    color: var(--muted); font-size: 11px; padding: 0 4px;
+    transition: transform .18s var(--ease);
+  }
+  #appearance-sec.collapsed .appearance-chev { transform: rotate(-90deg); }
+  #appearance-sec.collapsed #appearance-body { display: none; }
+
+  .wp-tabs { display: flex; gap: 6px; margin: 8px 0 6px; }
+  .wp-tab {
+    flex: 1; padding: 4px 0; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--line-strong); background: var(--input-bg);
+    font-size: 11px; color: var(--text-2);
+    transition: background .15s var(--ease), color .15s var(--ease);
+  }
+  .wp-tab.on { background: var(--accent-soft); color: var(--blue);
+    border-color: var(--accent-line); font-weight: 600; }
+
+  .wp-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+    max-height: 176px; overflow-y: auto; padding: 2px;
+  }
+  .wp-thumb {
+    position: relative; aspect-ratio: 16 / 10; border-radius: 7px;
+    overflow: hidden; cursor: pointer; border: 2px solid transparent;
+    background: var(--fill-1);
+    transition: border-color .15s var(--ease), transform .12s var(--ease);
+  }
+  .wp-thumb:hover { transform: translateY(-1px); }
+  .wp-thumb.on { border-color: var(--blue); }
+  .wp-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .wp-thumb .wp-del {
+    position: absolute; top: 2px; right: 2px;
+    width: 16px; height: 16px; border-radius: 50%; border: 0;
+    background: rgba(0, 0, 0, .55); color: #fff;
+    font-size: 10px; line-height: 1; cursor: pointer;
+    display: grid; place-items: center; opacity: 0;
+    transition: opacity .15s var(--ease);
+  }
+  .wp-thumb:hover .wp-del { opacity: 1; }
+
+  .wp-upload {
+    display: block; margin-top: 7px; padding: 6px 0;
+    text-align: center; font-size: 11px; cursor: pointer;
+    border: 1px dashed var(--line-strong); border-radius: 7px;
+    color: var(--text-2);
+    transition: background .15s var(--ease), color .15s var(--ease);
+  }
+  .wp-upload:hover { background: var(--accent-soft); color: var(--blue); }
+
+  .wp-tune { margin-top: 9px; }
+  .wp-row {
+    display: flex; align-items: center; gap: 7px;
+    font-size: 11px; color: var(--muted); margin: 7px 0;
+  }
+  .wp-row > span { width: 26px; flex-shrink: 0; }
+  .wp-row b { width: 38px; text-align: right; font-weight: 600; color: var(--text-2); }
+  .wp-row input[type="range"] {
+    flex: 1; -webkit-appearance: none; height: 3px; border-radius: 2px;
+    background: var(--line-strong); outline: none;
+  }
+  .wp-row input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 13px; height: 13px;
+    border-radius: 50%; background: var(--blue); cursor: pointer;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+  }
+  /* 液态玻璃开关 */
+  .lg-tune { border-top: 1px solid var(--line); padding-top: 6px; }
+  .lg-toggle-row { justify-content: space-between; }
+  .lg-switch { position: relative; width: 30px; height: 17px; flex-shrink: 0; }
+  .lg-switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 2; }
+  .lg-switch i {
+    position: absolute; inset: 0; border-radius: 9px;
+    background: var(--line-strong); transition: background .18s;
+  }
+  .lg-switch i::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 13px; height: 13px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 2px rgba(0,0,0,.3); transition: transform .18s;
+  }
+  .lg-switch input:checked + i { background: var(--blue); }
+  .lg-switch input:checked + i::after { transform: translateX(13px); }
+
+  /* ---------------- 全站 macOS 细滚动条 ---------------- */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(0, 0, 0, .22) transparent;
+  }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(0, 0, 0, .20);
+    border-radius: 4px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, .34); background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:active { background: rgba(0, 0, 0, .44); background-clip: content-box; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+
+  /* ---------------- 涓荤獥鍙?---------------- */
+  #app-shell {
+    position: fixed;
+    inset: 18px;
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    background: var(--panel);
+    backdrop-filter: blur(12px) saturate(180%);
+    -webkit-backdrop-filter: blur(12px) saturate(180%);
+    box-shadow: var(--shadow-lg);
+    border: 1px solid rgba(255, 255, 255, .6);
+  }
+
+  /* 娑叉€佺幓鐠冨眰锛氭姌灏勮竟缂?+ 鍐呴珮鍏夛紝鍙犲姞鍦ㄥ澹充箣涓娿€佸唴瀹逛箣涓?*/
+  #app-shell::after {
+    content: "";
+    position: absolute; inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 0;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .70),
+      inset 0 -1px 0 rgba(0, 0, 0, .05),
+      inset 0 0 0 1px rgba(255, 255, 255, .28);
+  }
+  /* 液态玻璃折射由 liquid-glass.js 以内联 backdrop-filter 注入；
+     这里保留一个轻量磨砂作为 JS 未加载时的兜底。 */
+  @supports (backdrop-filter: blur(1px)) {
+    #app-shell {
+      backdrop-filter: blur(12px) saturate(170%);
+      -webkit-backdrop-filter: blur(12px) saturate(170%);
+    }
+  }
+
+  /* ==========================================================
+     鏍囬鏍?+ 窗口控制按钮
+     ----------------------------------------------------------
+     按照 Windows 瑙勮寖锛?       - 鎺у埗鎸夐挳鍦ㄣ€愬彸涓婅銆戯紝涓嶆槸 macOS 的红绿灯
+       - 尺寸 46脳32px，图标用 SVG 画（不用 emoji/鐗规畩瀛楃锛?       - hover锛氭渶最小化/最大化娴呯伆搴曪紱关闭鎸夐挳 hover 变红 #E81123
+       - 关闭鎸夐挳姘歌繙鍦ㄦ渶鍙?     鍏抽敭锛氭寜閽鍣ㄥ繀椤?-webkit-app-region: no-drag锛?           鍚﹀垯鐐瑰嚮浼氳褰撴垚鎷栫獥鍙ｏ紝鎸夐挳姘歌繙鐐逛笉鍔紙杩欐槸鏈€甯歌鐨勫潙锛?     ========================================================== */
+  #titlebar {
+    position: absolute; top: 0; left: 0; right: 0; height: 44px;
+    display: flex; align-items: center; justify-content: flex-start;
+    padding: 0 0 0 16px;
+    z-index: 100; pointer-events: none;
+    -webkit-app-region: drag;
+  }
+
+  /* 娴忚鍣ㄦā寮忎笅鏄剧ず鐨勮楗版€у渾鐐癸紙淇濈暀涓€鐐?macOS 观感，但不可点） */
+  #titlebar .traffic { display: flex; gap: 8px; pointer-events: none; }
+  #titlebar .traffic i {
+    width: 12px; height: 12px; border-radius: 50%; display: block;
+    background: #ff5f57;
+    box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .12);
+  }
+  #titlebar .traffic i:nth-child(2) { background: #febc2e; }
+  #titlebar .traffic i:nth-child(3) { background: #28c840; }
+
+  /* ---- Windows 绐楀彛鎺у埗鎸夐挳锛堝彧鍦?Electron 下显示） ---- */
+  #winctl { display: none; }
+
+  body.electron #titlebar {
+    padding: 0;
+    justify-content: space-between;
+    /* 标题栏整体可拖，但按钮区会覆盖为 no-drag */
+    -webkit-app-region: drag;
+  }
+  /* Electron 涓嬮殣钘?macOS 圆点 */
+  body.electron #titlebar .traffic { display: none; }
+
+  body.electron #winctl {
+    display: flex;
+    margin-left: auto;
+    height: 100%;
+    position: relative;
+    z-index: 101;                  /* 楂樹簬 #topbar，避免被遮挡 */
+    pointer-events: auto;          /* 鈽?鍏抽敭锛?titlebar 鏄?pointer-events:none锛屽繀椤绘樉寮忔仮澶?*/
+    -webkit-app-region: no-drag;   /* 鈽?鍏抽敭锛氳鎸夐挳鍙偣锛屼笉琚嫋鎷藉尯鍩熷悆鎺?*/
+  }
+
+  .winbtn {
+    width: 46px; height: 32px;
+    display: grid; place-items: center;
+    border: 0; background: transparent; cursor: default;
+    color: #333;
+    transition: background .1s ease, color .1s ease;
+    pointer-events: auto;          /* 鈽?双保险：按钮本身可点 */
+    -webkit-app-region: no-drag;   /* 鈽?鍙屼繚闄?*/
+    padding: 0;
+    margin: 0;
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    z-index: 102;
+  }
+  .winbtn svg { display: block; pointer-events: none; }
+  .winbtn:hover { background: rgba(0, 0, 0, .07); }
+  .winbtn:active { background: rgba(0, 0, 0, .12); }
+
+  /* 关闭鎸夐挳锛歨over 红色 + 白色图标（Windows 标准 #E81123锛?*/
+  .winbtn.close:hover { background: #E81123; color: #fff; }
+  .winbtn.close:active { background: #F1707A; color: #fff; }
+
+  @media (prefers-color-scheme: dark) {
+    .winbtn { color: #E8E6E3; }
+    .winbtn:hover { background: rgba(255, 255, 255, .10); }
+    .winbtn:active { background: rgba(255, 255, 255, .16); }
+    .winbtn.close:hover { background: #E81123; color: #fff; }
+    .winbtn.close:active { background: #F1707A; color: #fff; }
+  }
+
+  /* ---------------- 渚ц竟鏍?---------------- */
+  #side {
+    width: var(--sidebar-w);
+    min-width: var(--sidebar-w);
+    max-width: var(--sidebar-w);
+    flex-shrink: 0;
+    display: flex; flex-direction: column;
+    min-height: 0;
+    background: var(--side);
+    backdrop-filter: blur(12px) saturate(180%);
+    -webkit-backdrop-filter: blur(12px) saturate(180%);
+    border-right: 1px solid var(--line);
+    padding-top: 44px;              /* 浏览器模式：给左侧红绿灯标题栏留位置 */
+  }
+
+  /* Electron 妯″紡锛氱獥鍙ｆ寜閽湪銆愬彸涓婅銆戯紝宸︿晶涓嶅啀闇€瑕佷负绾㈢豢鐏浣嶏紝
+     标题直接上移到顶部，避免标题上方空出 44px 鐨勭┖鐧藉甫銆?*/
+  body.electron #side {
+    padding-top: 12px;
+  }
+  body.electron #side h1 {
+    padding-top: 0;
+  }
+  body.electron #side::after {
+    top: 0;
+  }
+
+  /* 娑叉€佺幓鐠冿細渚ф爮鍙充晶鐨勬姌灏勯珮鍏夌嚎 */
+  #side::after {
+    content: "";
+    position: absolute; top: 44px; bottom: 0; right: -1px; width: 1px;
+    background: linear-gradient(to bottom,
+      rgba(255, 255, 255, .0) 0%,
+      rgba(255, 255, 255, .75) 18%,
+      rgba(255, 255, 255, .35) 60%,
+      rgba(255, 255, 255, .0) 100%);
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  #side h1 {
+    font-size: 15px; font-weight: 700; letter-spacing: -.2px;
+    padding: 4px 18px 12px; margin: 0;
+    color: var(--text);
+  }
+
+  #side .sec { padding: 0 14px 12px; }
+  #side label {
+    display: block; font-size: 11px; font-weight: 600;
+    color: var(--muted); letter-spacing: .3px;
+    text-transform: uppercase; margin-bottom: 6px;
+  }
+  #side select, #side input[type="text"] {
+    width: 100%; box-sizing: border-box;
+    padding: 7px 10px;
+    font-size: 13px; font-family: inherit; color: var(--text);
+    background: rgba(255, 255, 255, .9);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    outline: none;
+    box-shadow: var(--shadow-sm);
+    transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
+  }
+  #side select { cursor: pointer; }
+  #side select:focus, #side input[type="text"]:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  /* macOS 分段控件 */
+  .tabbar {
+    display: flex; gap: 2px; margin: 0 14px 12px;
+    background: rgba(0, 0, 0, .055);
+    border-radius: 9px; padding: 3px;
+    flex-shrink: 0;
+  }
+  .tabbar div {
+    flex: 1; text-align: center; padding: 5px 4px;
+    font-size: 12.5px; font-weight: 500; color: var(--text-2);
+    border-radius: 7px; cursor: pointer;
+    transition: background .18s var(--ease), color .18s var(--ease),
+                box-shadow .18s var(--ease);
+    user-select: none;
+  }
+  .tabbar div:hover { color: var(--text); }
+  .tabbar div.on {
+    background: rgba(255, 255, 255, .72);
+    color: var(--text); font-weight: 600;
+    backdrop-filter: blur(12px) saturate(180%);
+    -webkit-backdrop-filter: blur(12px) saturate(180%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .95),
+      inset 0 -1px 0 rgba(0, 0, 0, .04),
+      0 1px 3px rgba(0, 0, 0, .10),
+      0 0 0 .5px rgba(0, 0, 0, .04);
+  }
+
+  /* 娑叉€佺幓鐠冿細閫変腑鑽殑鏌斿厜鎵繃 */
+  .tabbar { position: relative; }
+  .tabbar div.on {
+    position: relative;
+    overflow: hidden;
+  }
+  .tabbar div.on::after {
+    content: "";
+    position: absolute; inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background: linear-gradient(105deg,
+      transparent 30%,
+      rgba(255, 255, 255, .55) 47%,
+      rgba(255, 255, 255, .12) 55%,
+      transparent 70%);
+    transform: translateX(-120%);
+    animation: glassSheen .9s var(--ease-out) .06s 1 both;
+  }
+  @keyframes glassSheen {
+    to { transform: translateX(120%); }
+  }
+
+  .pane { display: none; flex: 1; flex-direction: column; min-height: 0; }
+  .pane.on { display: flex; animation: paneIn .26s var(--ease-out) both; }
+  @keyframes paneIn {
+    from { opacity: 0; transform: translateY(4px); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  /* 渚ф爮鎸夐挳 */
+  .btn {
+    padding: 6px 13px;
+    font-size: 12.5px; font-weight: 500; font-family: inherit;
+    color: var(--text-2);
+    background: rgba(255, 255, 255, .92);
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    cursor: pointer;
+    box-shadow: var(--shadow-sm);
+    transition: background .15s var(--ease), border-color .15s var(--ease),
+                transform .1s var(--ease);
+  }
+  .btn:hover { background: #fff; }
+  .btn:active { transform: scale(.97); }
+  .btn.primary {
+    color: #fff; border-color: transparent;
+    background: var(--accent);
+    box-shadow: 0 1px 3px rgba(10, 102, 216, .35);
+  }
+  .btn.primary:hover { background: var(--accent-hover); }
+  .btn:disabled { opacity: .45; cursor: default; transform: none; }
+
+  #newchat {
+    margin: 0 14px 10px; padding: 9px;
+    border: 1px solid var(--accent-line);
+    background: var(--accent-soft);
+    color: #0a5bb8; border-radius: 10px; cursor: pointer;
+    font-size: 13px; font-weight: 600; font-family: inherit;
+    transition: background .15s var(--ease), transform .1s var(--ease);
+  }
+  #newchat:hover { background: rgba(0, 122, 255, .16); }
+  #newchat:active { transform: scale(.98); }
+
+  /* 会话鍒楄〃 */
+  #sess { flex: 1; overflow-y: auto; padding: 0 8px 12px; min-height: 0; }
+  #sess .item {
+    padding: 8px 10px; border-radius: 8px; cursor: pointer;
+    margin-bottom: 2px; display: flex; align-items: center; gap: 6px;
+    transition: background .14s var(--ease);
+  }
+  #sess .item:hover { background: var(--fill-1); }
+  #sess .item.active { background: var(--accent-soft); }
+  #sess .item .t {
+    flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 13px;
+  }
+  #sess .item .tm { color: var(--faint); font-size: 11px; flex-shrink: 0; }
+  #sess .item .x {
+    opacity: 0; color: var(--faint); font-size: 15px; line-height: 1;
+    padding: 0 3px; flex-shrink: 0; border-radius: 4px;
+    transition: opacity .14s var(--ease), background .14s var(--ease);
+  }
+  #sess .item:hover .x { opacity: 1; }
+  #sess .item .x:hover { color: var(--red); background: rgba(255, 59, 48, .12); }
+  .empty { color: var(--faint); padding: 16px 10px; font-size: 12px; text-align: center; }
+
+  /* 妫€绱㈣缃?*/
+  .global-opts {
+    padding: 10px 14px 12px; border-bottom: 1px solid var(--line);
+  }
+  .global-opts .opt-title {
+    font-size: 10.5px; font-weight: 600; color: var(--muted);
+    letter-spacing: .8px; text-transform: uppercase; margin-bottom: 8px;
+  }
+  .global-opts .row { font-size: 12.5px; margin: 0; }
+  .opt-hint {
+    font-size: 10.5px; color: var(--faint);
+    margin: 3px 0 0; line-height: 1.5; text-align: center;
+  }
+  #docs-mode-opts .opt-hint { text-align: left; margin-left: 23px; }
+  .row {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13px; cursor: pointer;
+  }
+  .row input { cursor: pointer; accent-color: var(--accent); width: 15px; height: 15px; }
+
+  /* 浜岄€変竴鍒嗘鎺т欢 */
+  .mode-switch {
+    display: flex; gap: 0; background: var(--fill-1);
+    border-radius: 9px; padding: 3px; margin-bottom: 8px;
+  }
+  /*
+   * 分段切换控件（法律库/我的文档銆佺櫧搴?渐变/壁纸锛?   *
+   * ⚠️ 鍘嗗彶鍧戯細閫変腑鎬佸潡鏇剧粡銆屽亸涓娿€佷笅鏂瑰涓€鎴€嶃€?   * 根因不是 padding/line-height锛岃€屾槸涓婇潰鐨勯€氱敤瑙勫垯
+   *     #side label { margin-bottom: 6px }
+   * 浼樺厛绾?0,1,0,1 楂樹簬 .mode-opt 鐨?0,0,1,0锛?   * 于是每个 <label class="mode-opt"> 都被塞了 6px 涓嬭竟璺?鈫?杞ㄩ亾琚拺楂?6px 鈫?   * 实测 topGap=2.99 / bottomGap=8.98（差 6px锛夈€?   *
+   * 修法：用 #side 鍓嶇紑鎶婄壒寮傛€ф彁鍒?0,1,1,0锛屾樉寮忔竻闆?margin锛?   * 并让 flex 鏄庣‘灞呬腑锛屼笉渚濊禆榛樿鍊间笌鍩虹嚎銆?   */
+  #side .mode-opt,
+  .mode-opt {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    padding: 6px 4px; border-radius: 7px; cursor: pointer;
+    font-size: 12.5px; line-height: 1;
+    color: var(--text-2);
+    transition: background .18s var(--ease), color .18s var(--ease),
+                box-shadow .18s var(--ease);
+    margin: 0; user-select: none;
+    /* 让文字无论字体度量如何都垂直居中 */
+    text-align: center;
+  }
+  .mode-opt input { display: none; }
+  /* 璁?span 自己承担行高，避免不同字体度量导致的上下不等 */
+  .mode-opt > span { display: block; line-height: 1; }
+  .mode-opt:hover { color: var(--text); }
+  .mode-opt:has(input:checked) {
+    background: #fff; color: var(--text); font-weight: 600;
+    box-shadow: 0 1px 3px rgba(20, 30, 50, .1), 0 0 0 .5px rgba(0, 0, 0, .04);
+  }
+
+  /* ---------------- 文档闈㈡澘 ---------------- */
+  .upload { display: flex; gap: 6px; margin-bottom: 8px; }
+  #fileInput { display: none; }
+  #importBox input:focus { border-color: var(--accent); }
+  #docs { flex: 1; overflow-y: auto; padding: 0 14px 8px; min-height: 0; }
+  #docs .bar { display: flex; gap: 10px; padding: 2px 0 8px; }
+  #docs .bar a {
+    color: var(--accent); cursor: pointer; font-size: 11.5px; text-decoration: none;
+  }
+  #docs .bar a:hover { text-decoration: underline; }
+  #docs .f {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px; border-radius: 8px; margin-bottom: 2px;
+    transition: background .14s var(--ease);
+  }
+  #docs .f { padding-left: 18px; }
+  #docs .f:hover { background: var(--fill-1); }
+  #docs .f input {
+    cursor: pointer; accent-color: var(--accent);
+    width: 15px; height: 15px; flex-shrink: 0;
+  }
+  #docs .f .nm {
+    flex: 1; min-width: 0; cursor: pointer;
+    font-size: 12.5px; line-height: 1.45;
+    overflow: hidden; text-overflow: ellipsis;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    word-break: break-all;
+  }
+  #docs .f .cnt {
+    color: var(--faint); font-size: 11px; flex-shrink: 0;
+    min-width: 22px; text-align: right;
+  }
+  #docs .f .ops {
+    display: flex; gap: 1px; flex-shrink: 0;
+    opacity: 0; transition: opacity .14s var(--ease);
+  }
+  #docs .f:hover .ops { opacity: 1; }
+  #docs .f .ops a {
+    cursor: pointer; color: var(--muted); font-size: 12px; line-height: 1;
+    padding: 3px 5px; border-radius: 5px; text-decoration: none;
+    transition: background .14s var(--ease), color .14s var(--ease);
+  }
+  #docs .f .ops a:hover { background: var(--accent-soft); color: var(--blue); }
+  #docs .f .ops a.del:hover { background: rgba(255, 59, 48, .12); color: var(--red); }
+
+  #docs .badge {
+    display: inline-block; font-size: 9.5px; padding: 1px 5px;
+    border-radius: 4px; margin-left: 5px; vertical-align: middle;
+    font-weight: 400; white-space: nowrap;
+  }
+  #docs .badge.stale { background: rgba(255, 149, 0, .16); color: #9a5b00; }
+  #docs .badge.miss { background: var(--fill-1); color: var(--gray); }
+
+  #docs .grp {
+    display: flex; align-items: center; gap: 6px;
+    padding: 7px 6px 5px; margin-top: 4px;
+    font-size: 11.5px; color: var(--text-2); font-weight: 500;
+    cursor: pointer; user-select: none;
+    border-top: 1px solid var(--line);
+  }
+  #docs .grp:hover { background: var(--fill-1); border-radius: 6px; }
+  #docs .grp .arrow { font-size: 10px; color: var(--faint); width: 10px; }
+  #docs .grp .gn { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #docs .grp .gc { color: var(--faint); font-weight: 400; font-size: 10.5px; }
+  #docs .grp .gall {
+    color: var(--blue); font-weight: 400; font-size: 10.5px;
+    padding: 1px 4px; border-radius: 4px;
+  }
+  #docs .grp .gall:hover { background: var(--accent-soft); }
+
+  .hint {
+    font-size: 11px; color: var(--faint);
+    padding: 10px 14px 14px; line-height: 1.65;
+    margin-top: auto; border-top: 1px solid var(--line);
+  }
+
+  /* ---------------- 主内容区 ---------------- */
+  #main {
+    flex: 1 1 auto; display: flex; flex-direction: column;
+    min-width: 0; min-height: 0;
+    overflow: hidden;
+    background: var(--content);
+    position: relative;
+    transition: margin-right .38s var(--spring);
+  }
+
+  /* ==========================================================
+     壁纸妯″紡涓嬶細璁?#side / #main 鍗婇€忔槑锛屽绾告墠鑳介€忓嚭鏉?     ----------------------------------------------------------
+     ⚠️ 关键坑（实测踩过）：光设 body 鐨?background-image 鏄笉澶熺殑銆?     壁纸瑕佺┛杩囥€愰伄缃╁眰銆戔啋銆?app-shell銆戔啋銆?side / #main】三层半透明白，
+     三层叠加后可见度只剩 0.5脳0.54脳0.28 鈮?7.6%锛岀湅璧锋潵灏辨槸銆屼竴鐗囩伆銆嶃€?
+     鎵€浠ュ绾告ā寮忎笅锛?       1) 閬僵灞傦紙body::before锛夊彧璐熻矗銆屽帇鏆?+ 模糊銆嶏紝涓嶅彔鍔犲埌内容灞?       2) #app-shell 鍑犱箮瀹屽叏閫忔槑锛堝彧鐣欎竴鐐圭偣纾ㄧ爞锛?       3) #side / #main 鎵挎媴涓昏鐨勩€屽彲阅读€у簳鑹层€嶏紝鐢?--wp-surface 控制
+     杩欐牱壁纸閫忓嚭鏉ョ殑姣斾緥 鈮?1 - (1-surface)锛岀敤鎴疯皟閬僵婊戝潡鍗冲彲鏉冭　銆?     ========================================================== */
+  html[data-bgmode="image"] #app-shell {
+    background: rgba(255, 255, 255, .10) !important;
+  }
+  html[data-bgmode="image"][data-lg="off"] #app-shell {
+    background: rgba(255, 255, 255, .48) !important;
+  }
+  html[data-bgmode="image"] #side {
+    /* 侧边栏全是文字和控件，不是用来欣赏壁纸的地方 鈫?涓嶉€忔槑搴﹀繀椤婚珮 */
+    background: rgba(248, 249, 251, .70) !important;
+    backdrop-filter: blur(12px) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(160%) !important;
+  }
+  html[data-bgmode="image"] #main {
+    background: rgba(255, 255, 255, .38) !important;
+  }
+  @media (prefers-color-scheme: dark) {
+    html[data-bgmode="image"] #app-shell {
+      background: rgba(20, 20, 24, .16) !important;
+    }
+    html[data-bgmode="image"][data-lg="off"] #app-shell {
+      background: rgba(28, 28, 30, .56) !important;
+    }
+    html[data-bgmode="image"] #side {
+      background: rgba(42, 42, 44, .84) !important;
+    }
+    html[data-bgmode="image"] #main {
+      background: rgba(31, 31, 33, .50) !important;
+    }
+  }
+
+  /* ==========================================================
+     壁纸全局覆盖（第二轮）：把窗口内每一条不透明色带都换成玻璃。
+     上一轮只处理了 #app-shell / #side / #main，但 #topbar、#composer、
+     #statusbar、#titlebar、#law-panel 仍是实色，壁纸被切成几段。
+     这里统一让它们透出壁纸，同时保留足够对比度让文字可读。
+     ========================================================== */
+  html[data-bgmode="image"] #titlebar { background: transparent !important; }
+  /*
+   * 壁纸模式下的顶栏/输入区/状态：
+   * topbar 保留胶囊玻璃；composer / statusbar 保持透明，
+   * 不要整条白色横带残留。
+   */
+  html[data-bgmode="image"] #topbar {
+    background: rgba(255, 255, 255, .55) !important;
+    backdrop-filter: blur(14px) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(160%) !important;
+  }
+  html[data-bgmode="image"] #composer,
+  html[data-bgmode="image"] #statusbar {
+    background: transparent !important;
+    border: 0 !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html[data-bgmode="image"] #composer .box {
+    background: rgba(255, 255, 255, .72) !important;
+  }
+  html[data-bgmode="image"] #statusbar { border-top-color: transparent !important; }
+
+  /* 阅读器面板也玻璃化：标题栏、工具栏按钮、正文底 */
+  html[data-bgmode="image"] #law-panel {
+    background: rgba(250, 251, 253, .62) !important;
+    backdrop-filter: blur(12px) saturate(170%) !important;
+    -webkit-backdrop-filter: blur(12px) saturate(170%) !important;
+  }
+  html[data-bgmode="image"] .law-head {
+    background: rgba(252, 252, 253, .50) !important;
+  }
+  html[data-bgmode="image"] .law-btn {
+    background: rgba(255, 255, 255, .55) !important;
+  }
+  html[data-bgmode="image"] #law-search-results {
+    background: rgba(252, 252, 253, .72) !important;
+  }
+  html[data-bgmode="image"] .welcome h1,
+  html[data-bgmode="image"] .welcome .sub,
+  html[data-bgmode="image"] .msgs-hint {
+    text-shadow: 0 1px 10px rgba(255,255,255,.9);
+  }
+  @media (prefers-color-scheme: dark) {
+    html[data-bgmode="image"] #topbar {
+      background: rgba(44, 44, 46, .62) !important;
+    }
+    html[data-bgmode="image"] #composer,
+    html[data-bgmode="image"] #statusbar {
+      background: transparent !important;
+      border: 0 !important;
+    }
+    html[data-bgmode="image"] #composer .box { background: rgba(44, 44, 47, .70) !important; }
+    html[data-bgmode="image"] #law-panel { background: rgba(30, 30, 33, .68) !important; }
+    html[data-bgmode="image"] .law-head { background: rgba(30, 30, 33, .52) !important; }
+    html[data-bgmode="image"] .law-btn { background: rgba(58, 58, 62, .55) !important; }
+    html[data-bgmode="image"] #law-search-results { background: rgba(30, 30, 33, .74) !important; }
+  }
+
+  #topbar {
+    /* 浮动椭圆玻璃胶囊标题：不再占一整条横栏 */
+    position: absolute; top: 12px;
+    left: 0; right: 0;          /* 以 #main 为参照，左右撑满 */
+    margin: 0 auto;             /* 水平居中 */
+    width: fit-content;
+    z-index: 30;
+    height: 38px;
+    display: flex; align-items: center; justify-content: center;
+    padding: 0 22px;
+    border-radius: 999px;              /* 椭圆胶囊 */
+    border: 1px solid rgba(255, 255, 255, .65);
+    background: rgba(255, 255, 255, .55);
+    backdrop-filter: blur(14px) saturate(160%);
+    -webkit-backdrop-filter: blur(14px) saturate(160%);
+    box-shadow: 0 2px 12px rgba(20, 30, 50, .08), inset 0 1px 0 rgba(255, 255, 255, .7);
+    pointer-events: none;
+  }
+  #topbar .title {
+    flex: none;
+    font-size: 13.5px; font-weight: 600; color: var(--text);
+    white-space: nowrap;
+  }
+  /* 深色模式胶囊 */
+  @media (prefers-color-scheme: dark) {
+    #topbar {
+      background: rgba(44, 44, 46, .62);
+      border-color: rgba(255, 255, 255, .14);
+      box-shadow: 0 2px 12px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .14);
+    }
+  }
+  
+
+  /* 娑堟伅鍖?*/
+  #msgs {
+    flex: 1 1 auto; overflow-y: auto; min-height: 0;
+    /* 上：留出顶部胶囊标题的空间；下：留出输入胶囊的空间 */
+    padding: 64px 28px 100px;
+    /*
+     * 原来这里是 scroll-behavior: smooth。
+     * 流式输出时每来一小段文字就调一次 scrollTop，smooth 会让每次调用
+     * 都排队跑一段动画，动画互相叠加 → 拖动滚动条时「不跟手」。
+     * 改为 auto：滚动即时生效，跟手。
+     */
+    scroll-behavior: auto;
+    /* 滚动性能：把重排范围限制在本容器内 */
+    contain: layout paint;
+  }
+  #msgs .msg { display: block; }
+
+  /* ---------------- 娑堟伅姘旀场 ---------------- */
+  .msg {
+    max-width: 760px;
+    margin: 0 auto 16px;
+    animation: msgIn .28s var(--ease-out) both;
+  }
+  @keyframes msgIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  /* 鐢ㄦ埛锛氳摑鑹叉笎鍙樸€佺櫧瀛椼€佸彸涓嬭灏忓渾瑙?*/
+  /*
+   * 用户气泡
+   * ----------------------------------------------------------
+   * ⚠️ 历史坑：这里原本写 `.msg.user > div`，但 app.js 的 addMsg() 是
+   *    `d.className = 'msg user'` 且直接 textContent —— 没有内层 div。
+   *    结果 padding/圆角/蓝色背景全部失效，用户消息变成裸文本。
+   *    已改为直接作用于 .msg.user。
+   *
+   * 用 margin-left:auto 右对齐（不能用 display:flex，
+   * 否则文字会被拉伸成整行且 max-width 失效）。
+   */
+  .msg.user {
+    /* fit-content 让气泡收缩到文字宽度，而不是撑满 74% */
+    width: fit-content;
+    max-width: 74%;
+    margin-left: auto;
+    margin-right: 0;
+    padding: 10px 15px;
+    font-size: 14px; line-height: 1.65;
+    color: var(--user-ink);
+    background: var(--user-bg);
+    border-radius: 16px 16px 4px 16px;
+    box-shadow: 0 1px 3px rgba(0, 90, 200, .22), inset 0 .5px 0 rgba(255, 255, 255, .18);
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .msg.user {
+    max-width: 74%;
+    padding: 10px 15px;
+    font-size: 14px; line-height: 1.65;
+    color: var(--user-ink);
+    background: var(--user-bg);
+    border-radius: 16px 16px 4px 16px;
+    box-shadow: 0 1px 3px rgba(0, 90, 200, .22), inset 0 .5px 0 rgba(255, 255, 255, .18);
+    white-space: pre-wrap; word-break: break-word;
+  }
+
+  /* AI锛氱函鐧姐€佹瀬娣￠槾褰便€?6px 鍦嗚 */
+  .msg.bot {
+    padding: 15px 19px;
+    font-size: 14px; line-height: 1.78;
+    color: var(--text);
+    background: var(--bot-bg);
+    border-radius: 16px;
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-bot);
+  }
+
+  /*
+   * 液态玻璃 · 对话气泡可读性
+   * ----------------------------------------------------------
+   * 问题：壁纸模式下界面外壳是玻璃（透明），背景很亮很花，
+   *       而 AI 气泡原先是纯白不透明块，视觉上和玻璃界面割裂；
+   *       若直接把气泡也做成透明玻璃，正文会糊在壁纸上看不清。
+   *
+   * 解法（双层玻璃）：
+   *   1. 气泡用「高不透明度 + backdrop-filter 磨砂」——
+   *      透出一点点壁纸色调，但文字对比度仍然足够；
+   *   2. 叠加一层极淡的内高光，让气泡有玻璃的立体感而不是平板白块；
+   *   3. 只在壁纸模式下生效（白底/渐变模式保持原来的纯净样式）。
+   */
+  html[data-bgmode="image"] .msg.bot {
+    background: rgba(255, 255, 255, .82);
+    backdrop-filter: blur(12px) saturate(150%);
+    -webkit-backdrop-filter: blur(12px) saturate(150%);
+    border-color: rgba(255, 255, 255, .55);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .9),
+      inset 0 -1px 0 rgba(0, 0, 0, .04),
+      0 4px 16px rgba(20, 30, 60, .10),
+      0 1px 3px rgba(20, 30, 60, .06);
+  }
+  @media (prefers-color-scheme: dark) {
+    html[data-bgmode="image"] .msg.bot {
+      background: rgba(44, 44, 46, .82);
+      border-color: rgba(255, 255, 255, .12);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, .13),
+        inset 0 -1px 0 rgba(0, 0, 0, .35),
+        0 4px 16px rgba(0, 0, 0, .38),
+        0 1px 3px rgba(0, 0, 0, .3);
+    }
+  }
+
+  /* 用户气泡：已有蓝色渐变，这里只补一层玻璃内高光，保持蓝字可读性 */
+  html[data-bgmode="image"] .msg.user {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .28),
+      inset 0 -1px 0 rgba(0, 0, 0, .10),
+      0 3px 12px rgba(0, 70, 170, .28),
+      0 1px 3px rgba(0, 70, 170, .18);
+  }
+
+  /* 来源区块（气泡底部「参考…」和按钮）也半透明，和外层玻璃呼应 */
+  html[data-bgmode="image"] .msg.bot .src {
+    border-top-color: rgba(0, 0, 0, .07);
+  }
+
+  /* 统计条（tok/s 那一行） */
+  html[data-bgmode="image"] .msg.bot .meta {
+    opacity: .85;
+  }
+
+  .msg.bot p { margin: 0 0 9px; }
+  .msg.bot p:last-child { margin-bottom: 0; }
+  .msg.bot ul, .msg.bot ol { margin: 8px 0 10px; padding-left: 22px; }
+  .msg.bot li { margin: 4px 0; }
+  .msg.bot li::marker { color: var(--muted); }
+  .msg.bot code {
+    background: var(--fill-1); padding: 1.5px 5px; border-radius: 5px;
+    font-size: 12.5px; font-family: Consolas, "Courier New", monospace;
+  }
+  .msg.bot pre {
+    background: rgba(0, 0, 0, .035); padding: 12px; border-radius: 9px;
+    overflow-x: auto; margin: 10px 0; border: 1px solid var(--line);
+  }
+  .msg.bot pre code { background: none; padding: 0; }
+  .msg.bot h1, .msg.bot h2, .msg.bot h3,
+  .msg.bot h4, .msg.bot h5, .msg.bot h6 {
+    font-size: 14.5px; margin: 14px 0 7px; font-weight: 600; line-height: 1.4;
+  }
+  .msg.bot h1 { font-size: 16px; }
+  .msg.bot h2 { font-size: 15.5px; }
+  .msg.bot h3 { font-size: 15px; }
+  .msg.bot h4, .msg.bot h5, .msg.bot h6 { font-size: 14px; }
+  .msg.bot strong { font-weight: 600; }
+  .msg.bot hr { border: none; border-top: 1px solid var(--line); margin: 12px 0; }
+  .msg.bot blockquote {
+    border-left: 3px solid var(--accent-line);
+    margin: 8px 0; padding: 2px 0 2px 12px; color: var(--text-2);
+  }
+  .msg.bot table {
+    border-collapse: collapse; margin: 10px 0; font-size: 13px;
+    display: block; overflow-x: auto; max-width: 100%;
+  }
+  .msg.bot th, .msg.bot td {
+    border: 1px solid var(--line); padding: 6px 10px; text-align: left;
+  }
+  .msg.bot th { background: var(--fill-1); font-weight: 600; }
+  .msg.bot tr:nth-child(even) td { background: rgba(0, 0, 0, .016); }
+
+  .src {
+    font-size: 11.5px; color: var(--muted);
+    margin-top: 11px; padding-top: 9px;
+    border-top: 1px solid var(--line);
+  }
+  .openbtns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .openbtn {
+    padding: 5px 11px;
+    border: 1px solid var(--accent-line);
+    background: var(--accent-soft);
+    color: #0a5bb8; border-radius: 7px; font-size: 11.5px;
+    cursor: pointer; font-family: inherit; max-width: 100%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    transition: background .15s var(--ease), transform .1s var(--ease);
+  }
+  .openbtn:hover:not(:disabled) { background: rgba(0, 122, 255, .17); }
+  .openbtn:active:not(:disabled) { transform: scale(.98); }
+  .openbtn:disabled { opacity: .6; cursor: default; }
+  .meta { font-size: 11px; color: var(--faint); margin-top: 7px; }
+
+  /* 娆㈣繋椤?*/
+  .welcome {
+    height: 100%; min-height: 100%;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 10px;
+    color: var(--muted);
+    animation: msgIn .4s var(--ease-out) both;
+  }
+  .welcome .big {
+    font-size: 26px; font-weight: 700; letter-spacing: -.5px;
+    color: var(--text); margin-bottom: 6px;
+  }
+  .welcome .sub { font-size: 13.5px; line-height: 1.9; text-align: center; }
+
+  /* 杈撳叆鍖?*/
+  #composer {
+    /* 底部浮动输入胶囊：不再占一整条 */
+    position: absolute; left: 0; right: 0; bottom: 20px;
+    z-index: 30;
+    padding: 0 28px;
+    pointer-events: none;
+    /* 容器本身完全透明，只露出内部胶囊，避免白色横带残留 */
+    background: transparent;
+    border: 0;
+  }
+  #composer .box {
+    max-width: 680px; margin: 0 auto;
+    display: flex; gap: 8px; align-items: flex-end;
+    padding: 7px 7px 7px 16px;
+    background: rgba(255, 255, 255, .72);
+    border: 1px solid rgba(255, 255, 255, .7);
+    border-radius: 24px;
+    box-shadow: 0 4px 24px rgba(20, 30, 50, .12), inset 0 1px 0 rgba(255, 255, 255, .85);
+    backdrop-filter: blur(16px) saturate(160%);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+    pointer-events: auto;
+    transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+  }
+  #composer .box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-soft), 0 4px 24px rgba(20, 30, 50, .12);
+  }
+  @media (prefers-color-scheme: dark) {
+    #composer .box {
+      background: rgba(44, 44, 46, .68);
+      border-color: rgba(255, 255, 255, .16);
+      box-shadow: 0 4px 24px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .16);
+    }
+  }
+  #composer .box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-soft), var(--shadow);
+  }
+  #q {
+    flex: 1; border: 0; outline: none; resize: none;
+    font-size: 14px; font-family: inherit; line-height: 1.55;
+    color: var(--text); background: transparent;
+    padding: 6px 0; max-height: 160px;
+    height: 34px;
+  }
+  #q::placeholder { color: var(--faint); }
+  #send {
+    flex-shrink: 0;
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 0; cursor: pointer;
+    background: var(--accent); color: #fff;
+    font-size: 15px; display: grid; place-items: center;
+    box-shadow: 0 1px 4px rgba(10, 102, 216, .4);
+    transition: background .15s var(--ease), transform .12s var(--spring),
+                box-shadow .15s var(--ease), opacity .15s var(--ease);
+  }
+  #send:hover:not(:disabled) { background: var(--accent-hover); }
+  #send:active:not(:disabled) { transform: scale(.94); }
+  #send:disabled { opacity: .4; cursor: default; transform: none; }
+
+  /* 鐘舵€佹爮 */
+  #statusbar {
+    /* 底部角落小字状态：不居中、不玻璃化 */
+    position: absolute; left: 14px; bottom: 8px;
+    z-index: 20;
+    height: auto;
+    display: flex; align-items: center; gap: 14px;
+    padding: 0;
+    font-size: 11px; color: var(--faint);
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    transform: none;
+    pointer-events: none;
+  }
+  @media (prefers-color-scheme: dark) {
+    #statusbar {
+      background: transparent;
+      border-color: transparent;
+      color: var(--faint);
+    }
+  }
+  .dot {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--green); margin-right: 6px; vertical-align: middle;
+  }
+
+  /* 回到底部 */
+  #scrollBtn {
+    position: absolute; right: 32px; bottom: 104px;
+    width: 32px; height: 32px; border-radius: 50%;
+    border: 1px solid var(--line-strong);
+    background: rgba(255, 255, 255, .92);
+    color: var(--text-2); font-size: 14px; cursor: pointer;
+    box-shadow: var(--shadow);
+    display: none; place-items: center;
+    transition: all .2s var(--ease);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    z-index: 10;
+  }
+  #scrollBtn:hover { background: #fff; transform: translateY(-1px); }
+
+  /* 打字动画 */
+  @keyframes pulse { 0%, 100% { opacity: .35 } 50% { opacity: 1 } }
+  .thinking { display: inline-flex; gap: 4px; align-items: center; }
+  .thinking i {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--muted);
+    animation: pulse 1.2s infinite;
+  }
+  .thinking i:nth-child(2) { animation-delay: .2s; }
+  .thinking i:nth-child(3) { animation-delay: .4s; }
+
+  /* 鎷栨斁鎻愮ず */
+  #dropzone {
+    position: fixed; inset: 0; background: rgba(0, 122, 255, .08);
+    border: 3px dashed var(--accent); display: none;
+    align-items: center; justify-content: center;
+    font-size: 20px; color: var(--accent);
+    z-index: 999; pointer-events: none;
+  }
+  #dropzone.show { display: flex; }
+
+  /* ==========================================================
+     法律库?路 左栏列表
+     ========================================================== */
+
+  .law-groups { padding: 0 8px 6px; max-height: 30vh; overflow-y: auto; flex-shrink: 0; }
+  .law-group-item, .law-subgroup-item {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 6px 8px; border-radius: 7px; cursor: pointer;
+    font-size: 12.5px; color: var(--text-2);
+    transition: background .14s var(--ease), color .14s var(--ease);
+  }
+  .law-group-item:hover, .law-subgroup-item:hover { background: var(--fill-1); }
+  .law-group-item.on, .law-subgroup-item.on {
+    background: var(--accent-soft); color: var(--blue); font-weight: 600;
+  }
+  .law-group-item b, .law-subgroup-item b {
+    font-weight: 500; font-size: 11px; color: var(--muted);
+    background: var(--fill-1); padding: 1px 7px; border-radius: 10px;
+  }
+  .law-subgroup-item { padding-left: 20px; font-size: 12px; color: var(--text-2); }
+  .law-group-all { font-weight: 600; }
+
+  .law-list { overflow-y: auto; flex: 1; min-height: 0; padding: 0 8px 14px; }
+
+  /* 虚拟滚动：上下占位撑高度，中间只渲染可视区 */
+  .law-vpad-top, .law-vpad-bot { width: 100%; height: 0; }
+  .law-vbody { display: block; }
+
+  /*
+   * ============================================================
+   * 滚动性能（第二版：不牺牲玻璃观感）
+   * ------------------------------------------------------------
+   * 上一版在滚动时把 backdrop-filter 关掉，虽然快了，
+   * 但用户一眼就看到「一滚动玻璃就没了」——观感不可接受。
+   *
+   * 真正的问题定位：
+   *   #app-shell 的 backdrop-filter 是 blur + SVG 折射，面积 950k px²，
+   *   覆盖整个窗口。窗口内任何内容一滚动，这 950k 区域就要重新采样模糊。
+   *   而 #main / #msgs 没有独立合成层，会被卷入同一次重绘。
+   *
+   * 本版做法：让「会滚动的内容区」各自成为独立合成层
+   *   （transform: translateZ(0) / will-change: transform）。
+   *   这样滚动时只有该层做位移，上层玻璃层的背景纹理不变，
+   *   浏览器无需重新模糊 —— 玻璃效果完整保留，滚动仍然流畅。
+   * ============================================================ */
+  #msgs,
+  #law-viewer,
+  .law-list,
+  #sess {
+    transform: translateZ(0);
+    will-change: transform;
+    /* 隔离重排/重绘范围，避免滚动内容触发外层玻璃重算 */
+    contain: layout paint style;
+  }
+  /* 玻璃层本身也提为独立层，避免被下方滚动内容牵动重绘 */
+  #app-shell,
+  #side,
+  #topbar,
+  #composer {
+    transform: translateZ(0);
+  }
+
+  /*
+   * 性能优化：法规列表一旦铺开就是 4656 个 .law-item，
+   * 连带 title/meta/badge 共约 1.8 万个 DOM 节点，每个还带 box-shadow。
+   * 页面整体布局/绘制会被拖慢，表现为滚动不跟手。
+   *
+   * content-visibility: auto —— 屏幕外的卡片浏览器直接跳过渲染，
+   * 只保留尺寸占位；配合 contain-intrinsic-size 避免滚动条跳动。
+   * 这是纯 CSS 方案，不改 JS、不影响虚拟滚动逻辑。
+   */
+  .law-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 62px;
+  }
+
+  /* 鍒嗙粍灏忔爣棰橈細灏忓瓧鍙枫€佸叏澶у啓鎰熻銆佺伆鑹层€佸乏渚ц壊鏉?*/
+  .law-sub-label {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10.5px; color: var(--muted); font-weight: 700;
+    letter-spacing: 1.2px;
+    padding: 2px 4px 2px 9px; margin: 12px 2px 6px;
+    border-left: 2.5px solid var(--accent-line);
+    text-transform: uppercase;
+  }
+  .law-sub-label:first-child { margin-top: 2px; }
+  .law-sub-label b {
+    font-weight: 600; color: var(--muted);
+    background: var(--fill-1); padding: 1px 8px; border-radius: 9px;
+    font-size: 10px; letter-spacing: 0;
+  }
+
+  /* 娑叉€佺幓鐠冿細鍗＄墖椤堕儴鍐呴珮鍏?+ 底部阴影 */
+  .law-item {
+    padding: 8px 11px; margin: 0 2px 5px;
+    background: var(--card);
+    border: 1px solid var(--card-line);
+    border-radius: 10px;
+    cursor: pointer;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .85),
+      var(--shadow-card);
+    transition: transform .16s var(--ease), box-shadow .16s var(--ease),
+                border-color .16s var(--ease), background .16s var(--ease);
+  }
+  .law-item:hover {
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .95),
+      var(--shadow-card-hover);
+    border-color: var(--card-line-hover);
+  }
+  .law-item:active { transform: translateY(0) scale(.995); }
+  .law-item.on {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .55),
+      0 0 0 1.5px var(--accent-line),
+      var(--shadow-card);
+  }
+  .law-item-title {
+    font-size: 12.5px; color: var(--text); line-height: 1.45;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .law-item.on .law-item-title { color: var(--blue); font-weight: 600; }
+  .law-item-meta {
+    font-size: 11px; color: var(--muted); margin-top: 5px;
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  }
+
+  /* 时效性徽章：macOS 绯荤粺鑹?*/
+  .law-badge {
+    display: inline-block; padding: 0 6px; border-radius: 5px;
+    font-size: 10px; line-height: 16px; font-weight: 600;
+    white-space: nowrap; letter-spacing: .1px;
+    box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .06);
+  }
+  .law-badge.v-valid    { background: rgba(52, 199, 89, .14);  color: #248A3D; }
+  .law-badge.v-pending  { background: rgba(0, 122, 255, .12);  color: #0066D6; }
+  .law-badge.v-revised  { background: rgba(142, 142, 147, .16); color: #6E6E73; }
+  .law-badge.v-modified { background: rgba(255, 149, 0, .16);  color: #C06A00; }
+
+  .law-empty {
+    padding: 24px 14px; text-align: center;
+    font-size: 12.5px; color: var(--muted); line-height: 1.7;
+  }
+  .law-empty span { font-size: 11.5px; color: var(--faint); }
+
+  /* ==========================================================
+     法律库?路 闃呰鍣ㄩ潰鏉?     ========================================================== */
+
+  #law-panel {
+    position: fixed;
+    top: 18px; right: 18px; bottom: 18px;
+    width: 58vw; min-width: 460px; max-width: 1400px;
+    display: flex; flex-direction: column;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    box-shadow: -20px 0 60px rgba(0, 0, 0, .18), var(--shadow-lg);
+    overflow: hidden;
+    z-index: 60;
+    transform-origin: right center;
+    animation: lawPanelIn .52s cubic-bezier(.32, .72, 0, 1) both;
+  }
+  @keyframes lawPanelIn {
+    from { opacity: 0; transform: translateX(28px) scale(.985); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  /* 拖动改宽 */
+  #law-resizer {
+    position: absolute; left: 0; top: 0; bottom: 0; width: 6px;
+    cursor: col-resize; z-index: 6; background: transparent;
+    transition: background .15s var(--ease);
+  }
+  #law-resizer:hover, #law-resizer.dragging { background: var(--accent-line); }
+
+  /* 关闭鎸夐挳 */
+  #law-panel-close {
+    position: absolute; top: 16px; right: 18px; z-index: 8;
+    width: 26px; height: 26px; border: 0; border-radius: 50%;
+    background: rgba(0, 0, 0, .055); color: var(--muted);
+    cursor: pointer; font-size: 12px; line-height: 1;
+    display: grid; place-items: center;
+    transition: background .15s var(--ease), color .15s var(--ease),
+                transform .12s var(--spring);
+  }
+  #law-panel-close:hover { background: rgba(0, 0, 0, .11); color: var(--text); }
+  #law-panel-close:active { transform: scale(.92); }
+
+  #law-viewer { flex: 1; overflow-y: auto; padding: 0; min-height: 0; }
+
+  /* 椤堕儴纾ㄧ爞鏉?*/
+  .law-head {
+    position: sticky; top: 0; z-index: 4;
+    padding: 22px 34px 14px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(252, 252, 253, .80);
+    backdrop-filter: blur(12px) saturate(180%);
+    -webkit-backdrop-filter: blur(12px) saturate(180%);
+  }
+  .law-head h2 {
+    font-size: 19px; font-weight: 700; color: var(--text);
+    margin: 0 0 6px; letter-spacing: .3px; padding-right: 44px;
+    line-height: 1.35;
+  }
+  .law-sub { font-size: 12px; color: var(--muted); line-height: 1.7; margin-bottom: 9px; }
+  .law-info {
+    display: flex; flex-wrap: wrap; gap: 6px 14px;
+    font-size: 12px; color: var(--muted); align-items: center;
+  }
+  .law-valid {
+    padding: 1px 8px; border-radius: 6px; font-weight: 600;
+    background: rgba(52, 199, 89, .14); color: #248A3D;
+    box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .05);
+  }
+  .law-valid.val-2 { background: rgba(255, 149, 0, .16); color: #C06A00; }
+  .law-valid.val-4 { background: rgba(142, 142, 147, .18); color: #6E6E73; }
+  .law-tools { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+  .law-btn {
+    padding: 4px 11px;
+    border: 1px solid var(--line-strong);
+    background: rgba(255, 255, 255, .92);
+    color: var(--text-2);
+    border-radius: 7px; font-size: 11.5px; cursor: pointer;
+    font-family: inherit; box-shadow: var(--shadow-sm);
+    transition: background .14s var(--ease), transform .1s var(--ease);
+  }
+  .law-btn:hover { background: #fff; }
+  .law-btn:active { transform: scale(.97); }
+
+  /* 文内查找框（打开某部法律后，在正文里搜索关键字） */
+  .law-find {
+    display: flex; align-items: center; gap: 6px;
+    margin-left: auto; padding-left: 10px;
+    border-left: 1px solid var(--line);
+  }
+  .law-find input {
+    width: 132px; height: 26px; padding: 0 9px;
+    border: 1px solid var(--line-strong); border-radius: 7px;
+    background: rgba(255, 255, 255, .9); color: var(--text);
+    font-size: 11.5px; font-family: inherit; outline: none;
+    transition: border-color .14s var(--ease), box-shadow .14s var(--ease);
+  }
+  .law-find input:focus {
+    border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .law-find input::placeholder { color: var(--faint); }
+  .law-find .find-count {
+    font-size: 11px; color: var(--muted); min-width: 34px; text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .law-find .law-btn { padding: 3px 8px; }
+  mark.find-hit {
+    background: #ffe08a; color: #1d1d1f; border-radius: 2px;
+    padding: 0 1px; box-shadow: 0 0 0 1px rgba(255, 168, 0, .35);
+  }
+  mark.find-hit.cur {
+    background: #ff9f0a; color: #fff; box-shadow: 0 0 0 2px rgba(255, 159, 10, .45);
+  }
+  @media (prefers-color-scheme: dark) {
+    .law-find input { background: rgba(58, 58, 62, .8); }
+    mark.find-hit { color: #1d1d1f; }
+  }
+
+  /* 娉曡姝ｆ枃锛氶湠楣滄枃妤?GB锛堝睆骞曞弸濂斤級锛岄琛岀缉杩?2 瀛?*/
+  .law-body {
+    padding: 10px 34px 80px;
+    /* 字号鐢便€屽瑙?鈫?字号銆嶆粦鍧楁帶鍒跺苟鎸佷箙鍖栵紙榛樿 17px锛?*/
+    font-size: var(--law-font-size, 17px);
+    font-family: var(--font-law);
+    line-height: 1.9;
+    color: var(--law-ink);
+  }
+
+  /* 折叠标题 */
+  .law-heading {
+    display: flex; align-items: center; gap: 7px; cursor: pointer;
+    padding: 7px 10px; margin: 2px 0; border-radius: 8px;
+    font-weight: 600; color: var(--law-ink);
+    font-family: var(--font-kai);
+    transition: background .14s var(--ease); user-select: none;
+  }
+  .law-heading:hover { background: var(--fill-1); }
+  .lh-caret {
+    color: var(--muted); font-size: 12px; width: 14px; flex-shrink: 0;
+    font-weight: 600; font-family: var(--font-ui);
+  }
+  .lh-label { line-height: 1.5; }
+
+  .lh-part {
+    font-size: 1.08em; color: var(--text);
+    border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px;
+  }
+  .lh-subpart { font-size: 1.03em; color: var(--law-ink); padding-left: 20px; }
+  .lh-chapter { font-size: 1em; color: var(--law-ink); padding-left: 34px; }
+  .lh-section {
+    font-size: .96em; color: var(--law-ink-soft);
+    padding-left: 52px; font-weight: 500;
+  }
+
+  /* 条文 */
+  .law-article {
+    padding: 6px 12px 10px 14px; margin: 2px 0 2px 60px;
+    border-radius: 8px;
+    color: var(--law-ink);
+    border-left: 2px solid transparent;
+    transition: background .2s var(--ease), border-color .2s var(--ease);
+    cursor: pointer;
+  }
+  .law-article:hover { background: var(--fill-1); }
+  .law-article.sel {
+    background: var(--accent-soft);
+    border-left-color: var(--accent);
+  }
+  .law-article.flash { animation: lawFlash 1.8s ease; }
+  @keyframes lawFlash {
+    0%   { background: rgba(255, 214, 10, .30); }
+    100% { background: transparent; }
+  }
+
+  /* 条号锛氶粦浣?*/
+  .law-art-heading { margin-bottom: 2px; }
+  .law-art-no {
+    font-family: var(--font-hei);
+    font-weight: 600; color: var(--blue); letter-spacing: .5px;
+  }
+
+  .law-para {
+    margin: 0; padding: 0;
+    line-height: 1.95; color: var(--law-ink);
+    text-indent: 2em;              /* 棣栬缂╄繘涓ゅ瓧锛岀鍚堝叕鏂囨牸寮?*/
+  }
+  .law-para.first { margin-top: 1px; }
+  /* 銆岋紙涓€锛夆€︺€嶈繖绫诲垎椤癸細涓嶇缉杩涳紝宸︿晶鐣欏嚭灞傛 */
+  .law-para.law-para-item {
+    text-indent: 0; padding-left: 2em; margin: 2px 0;
+  }
+
+  .law-text {
+    padding: 9px 12px; margin: 2px 0 2px 60px;
+    line-height: 1.9; color: var(--law-ink-soft); text-indent: 2em;
+  }
+
+  .law-loading {
+    padding: 40px; text-align: center; color: var(--muted); font-size: 13px;
+  }
+  .law-welcome { padding: 80px 40px; text-align: center; color: var(--muted); }
+  .law-welcome h2 { font-size: 18px; color: var(--text); margin: 0 0 12px; }
+  .law-welcome p { font-size: 13px; line-height: 1.8; margin: 0; }
+  .law-welcome p + p { margin-top: 14px; font-size: 12px; color: var(--faint); }
+
+  /* 鎼滅储结果 */
+  #law-search-results {
+    max-height: 42vh; overflow-y: auto;
+    border-bottom: 1px solid var(--line);
+    background: rgba(250, 251, 253, .92);
+    padding: 10px 16px 14px;
+    flex-shrink: 0;
+  }
+  .law-sr-head { font-size: 11.5px; color: var(--muted); margin-bottom: 8px; }
+  .law-sr-item {
+    padding: 9px 11px;
+    background: var(--card);
+    border: 1px solid var(--card-line);
+    border-radius: 9px; margin-bottom: 6px; cursor: pointer;
+    box-shadow: var(--shadow-card);
+    transition: border-color .15s var(--ease), box-shadow .15s var(--ease),
+                transform .15s var(--ease);
+  }
+  .law-sr-item:hover {
+    border-color: var(--accent-line);
+    box-shadow: var(--shadow-card-hover);
+    transform: translateX(2px);
+  }
+  .law-sr-title { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.5; }
+  .law-sr-art {
+    font-size: 11px; font-weight: 500; color: var(--blue);
+    background: var(--accent-soft);
+    padding: 1px 7px; border-radius: 6px; margin-left: 6px;
+  }
+  .law-sr-preview { font-size: 11.5px; color: var(--text-2); margin-top: 5px; line-height: 1.6; }
+  .law-sr-go {
+    font-size: 11px; color: var(--blue); margin-top: 5px;
+    opacity: 0; transition: opacity .15s var(--ease);
+  }
+  .law-sr-item:hover .law-sr-go { opacity: 1; }
+
+  /* ==========================================================
+     深色模式
+     ========================================================== */
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1F1F21;
+      --bg-deep: #151517;
+      --side: rgba(42, 42, 44, .88);   /* #2A2A2C + 纾ㄧ爞 */
+      --panel: rgba(31, 31, 33, .86);  /* #1F1F21 */
+      --content: #1F1F21;
+      --card: #2C2C2E;
+      --raise: #3A3A3C;
+      --fill-1: rgba(255, 255, 255, .065);
+      --fill-2: rgba(255, 255, 255, .10);
+      --input-bg: rgba(255, 255, 255, .06);
+
+      --line: rgba(255, 255, 255, .085);
+      --line-strong: rgba(255, 255, 255, .15);
+      --card-line: #3A3A3C;
+      --card-line-hover: #4A4A4E;
+
+      --text: #FFFFFF;
+      --text-2: #C7C7CC;
+      --muted: #98989D;
+      --faint: #6E6E73;
+      --law-ink: #E8E6E3;          /* 法规正文不用纯白 */
+      --law-ink-soft: #B9B6B2;
+
+      --blue: #0A84FF;
+      --blue-hover: #409CFF;
+      --green: #30D158;
+      --orange: #FF9F0A;
+      --red: #FF453A;
+      --gray: #98989D;
+
+      --accent: var(--blue);
+      --accent-hover: var(--blue-hover);
+      --accent-soft: rgba(10, 132, 255, .16);
+      --accent-line: rgba(10, 132, 255, .34);
+
+      --user-bg: linear-gradient(160deg, #2B9CFF 0%, #0A84FF 50%, #0060C8 100%);
+      --bot-bg: #2C2C2E;
+
+      --shadow-sm: 0 .5px 1px rgba(0, 0, 0, .4);
+      --shadow: 0 2px 10px rgba(0, 0, 0, .4), 0 0 0 .5px rgba(255, 255, 255, .06);
+      --shadow-lg: 0 24px 64px rgba(0, 0, 0, .6), 0 2px 10px rgba(0, 0, 0, .4),
+                   0 0 0 .5px rgba(255, 255, 255, .10);
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, .3);
+      --shadow-card-hover: 0 4px 14px rgba(0, 0, 0, .5), 0 1px 2px rgba(0, 0, 0, .35);
+      --shadow-bot: 0 1px 2px rgba(0, 0, 0, .3), 0 2px 8px rgba(0, 0, 0, .2);
+    }
+
+    html, body {
+      background:
+        radial-gradient(1200px 800px at 12% -10%, #232838 0%, transparent 55%),
+        radial-gradient(1000px 700px at 92% 8%, #2a2334 0%, transparent 50%),
+        radial-gradient(900px 700px at 50% 115%, #1b2b25 0%, transparent 55%),
+        var(--bg);
+    }
+
+    #app-shell { border-color: rgba(255, 255, 255, .09); }
+    #app-shell::after {
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, .16),
+        inset 0 -1px 0 rgba(0, 0, 0, .35),
+        inset 0 0 0 1px rgba(255, 255, 255, .07);
+    }
+    #side::after {
+      background: linear-gradient(to bottom,
+        rgba(255, 255, 255, .0) 0%,
+        rgba(255, 255, 255, .18) 18%,
+        rgba(255, 255, 255, .08) 60%,
+        rgba(255, 255, 255, .0) 100%);
+    }
+
+    #side select, #side input[type="text"] {
+      background: rgba(255, 255, 255, .06);
+      color: var(--text);
+    }
+    #side select option { background: #2C2C2E; color: var(--text); }
+
+    .tabbar { background: rgba(255, 255, 255, .07); }
+    .tabbar div.on {
+      background: rgba(255, 255, 255, .16); color: var(--text);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, .28),
+        inset 0 -1px 0 rgba(0, 0, 0, .28),
+        0 1px 3px rgba(0, 0, 0, .40),
+        0 0 0 .5px rgba(255, 255, 255, .06);
+    }
+
+    .btn { background: rgba(255, 255, 255, .08); color: var(--text); }
+    .btn:hover { background: rgba(255, 255, 255, .13); }
+    .btn.primary {
+      background: var(--blue); color: #fff;
+      box-shadow: 0 1px 3px rgba(10, 132, 255, .45);
+    }
+    .btn.primary:hover { background: var(--blue-hover); }
+
+    #newchat { color: var(--blue); border-color: var(--accent-line); }
+    #newchat:hover { background: rgba(10, 132, 255, .22); }
+
+    .mode-switch { background: rgba(255, 255, 255, .07); }
+    .mode-opt:has(input:checked) {
+      background: var(--raise); color: var(--text);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, .4), 0 0 0 .5px rgba(255, 255, 255, .06);
+    }
+
+    #topbar { background: rgba(31, 31, 33, .92); }
+    #statusbar { background: transparent; color: var(--faint); }
+
+    #composer .box { border-color: var(--line-strong); }
+    #scrollBtn { background: rgba(58, 58, 60, .92); color: var(--text-2); }
+    #scrollBtn:hover { background: var(--raise); }
+
+    .msg.bot code { background: rgba(255, 255, 255, .09); }
+    .msg.bot pre { background: rgba(0, 0, 0, .28); }
+    .msg.bot tr:nth-child(even) td { background: rgba(255, 255, 255, .03); }
+    .msg.bot th { background: rgba(255, 255, 255, .07); }
+    .openbtn { color: var(--blue); }
+
+    #docs .badge.stale { background: rgba(255, 159, 10, .20); color: #FFB340; }
+
+    .law-group-item.on, .law-subgroup-item.on { color: var(--blue); }
+    .law-sub-label b { color: var(--muted); }
+
+    .law-item {
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, .10),
+        var(--shadow-card);
+    }
+    .law-item:hover {
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, .16),
+        var(--shadow-card-hover);
+    }
+    .law-item.on {
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, .10),
+        0 0 0 1.5px var(--accent-line),
+        var(--shadow-card);
+    }
+
+    .law-badge.v-valid    { background: rgba(48, 209, 88, .18);  color: #5CE07F; }
+    .law-badge.v-pending  { background: rgba(10, 132, 255, .20); color: #6FB4FF; }
+    .law-badge.v-revised  { background: rgba(152, 152, 157, .20); color: #B5B5BA; }
+    .law-badge.v-modified { background: rgba(255, 159, 10, .20); color: #FFB340; }
+
+    .law-head { background: rgba(31, 31, 33, .80); }
+    .law-valid.val-1 { background: rgba(48, 209, 88, .18); color: #5CE07F; }
+    .law-valid.val-2 { background: rgba(255, 159, 10, .20); color: #FFB340; }
+    .law-valid.val-4 { background: rgba(152, 152, 157, .22); color: #B5B5BA; }
+    .law-valid.val-0 { background: rgba(152, 152, 157, .22); color: #B5B5BA; }
+
+    .law-btn { background: rgba(255, 255, 255, .08); color: var(--text-2); }
+    .law-btn:hover { background: rgba(255, 255, 255, .14); }
+
+    #law-panel-close { background: rgba(255, 255, 255, .10); color: var(--text-2); }
+    #law-panel-close:hover { background: rgba(255, 255, 255, .18); color: #fff; }
+
+    #law-search-results { background: rgba(36, 36, 38, .94); }
+
+    /* 深色模式细滚动条 */
+    * { scrollbar-color: rgba(255, 255, 255, .24) transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .22); background-clip: content-box; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .38); background-clip: content-box; }
+    ::-webkit-scrollbar-thumb:active { background: rgba(255, 255, 255, .48); background-clip: content-box; }
+  }
+
+  /* 尊重系统「减少动态效果」 */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .001ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: .001ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div id="app-shell">
+  <div id="titlebar">
+    <!-- 浏览器模式的装饰圆点（Electron 下 display:none） -->
+    <div class="traffic"><i></i><i></i><i></i></div>
+
+    <!-- Windows 规范窗口控制按钮（Electron 显示，右上角） -->
+    <div id="winctl">
+      <button class="winbtn min" id="win-min" title="最小化" aria-label="最小化">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <rect x="1" y="4.5" width="8" height="1" fill="currentColor"/>
+        </svg>
+      </button>
+      <button class="winbtn max" id="win-max" title="最大化" aria-label="最大化">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1"/>
+        </svg>
+      </button>
+      <button class="winbtn close" id="win-close" title="关闭" aria-label="关闭">
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <path d="M1.5 1.5 L8.5 8.5 M8.5 1.5 L1.5 8.5" stroke="currentColor" stroke-width="1.1" fill="none"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+<div id="side" class="lg-glass" data-lg-depth="10" data-lg-strength="45" data-lg-blur="6">
+  <h1>LawSearch</h1>
+
+  <div class="sec" style="padding-bottom:10px">
+    <label>模型</label>
+    <select id="model"></select>
+  </div>
+
+  <!-- 全局检索设置（对所有标签页生效） -->
+  <div class="sec global-opts">
+    <div class="opt-title">检索来源</div>
+
+    <div class="mode-switch">
+      <label class="mode-opt">
+        <input type="radio" name="srchmode" id="mode-laws" value="laws" checked>
+        <span>法律库</span>
+      </label>
+      <label class="mode-opt">
+        <input type="radio" name="srchmode" id="mode-docs" value="docs">
+        <span>我的文档</span>
+      </label>
+    </div>
+
+    <div class="opt-hint" id="mode-hint-laws">
+      全库检索，约 1800 部现行有效法规
+    </div>
+    <!-- 只在「我的文档」模式下显示 -->
+    <div id="docs-mode-opts" style="display:none">
+      <label class="row" style="margin-top:10px" title="开启后，问题中提到某个文档名，只在那几个里搜">
+        <input type="checkbox" id="autoroute"> 智能定位范围
+      </label>
+      <div class="opt-hint">
+        问题里提到《CISG》《行政法教材》等，只搜对应的文档
+      </div>
+
+      <label class="row" style="margin-top:10px" title="外文资料自动配对中文译本">
+        <input type="checkbox" id="bilingual" checked> 中英对照
+      </label>
+      <div class="opt-hint">
+        命中英文条文时自动带上中文译本
+      </div>
+  </div>
+  </div>
+
+  <!-- 外观设置：壁纸 / 可读性 -->
+  <div class="sec global-opts" id="appearance-sec">
+    <div class="opt-title">
+      外观
+      <button id="appearance-toggle" class="appearance-chev" title="展开/收起">▾</button>
+    </div>
+
+    <div id="appearance-body">
+      <!-- 背景模式：白底 / 渐变 / 壁纸 -->
+      <div class="mode-switch" id="bgmode">
+        <label class="mode-opt">
+          <input type="radio" name="bgmode" value="plain" checked><span>白底</span>
+        </label>
+        <label class="mode-opt">
+          <input type="radio" name="bgmode" value="gradient"><span>渐变</span>
+        </label>
+        <label class="mode-opt">
+          <input type="radio" name="bgmode" value="image"><span>壁纸</span>
+        </label>
+      </div>
+
+      <!-- 壁纸网格（只在「壁纸」模式显示） -->
+      <div id="wp-area" style="display:none">
+        <div class="wp-tabs">
+          <button class="wp-tab on" data-wpkind="preset">预置</button>
+          <button class="wp-tab" data-wpkind="custom">我的</button>
+        </div>
+        <div id="wp-grid" class="wp-grid"></div>
+
+        <label class="wp-upload">
+          <input type="file" id="wp-file" accept="image/jpeg,image/png,image/webp" hidden>
+          <span>＋ 上传图片</span>
+        </label>
+
+        <!-- 可读性调节 -->
+        <div class="wp-tune">
+          <label class="wp-row">
+            <span>遮罩</span>
+            <input type="range" id="wp-dim" min="20" max="90" value="30">
+            <b id="wp-dim-val">30%</b>
+          </label>
+          <label class="wp-row">
+            <span>模糊</span>
+            <input type="range" id="wp-blur" min="0" max="40" value="0">
+            <b id="wp-blur-val">0</b>
+          </label>
+        </div>
+
+        <!-- 液态玻璃 -->
+        <div class="wp-tune lg-tune">
+          <label class="wp-row lg-toggle-row">
+            <span>液态玻璃</span>
+            <label class="lg-switch"><input type="checkbox" id="lg-on" checked><i></i></label>
+          </label>
+          <label class="wp-row">
+            <span>折射</span>
+            <input type="range" id="lg-strength" min="0" max="100" value="70">
+            <b id="lg-strength-val">70%</b>
+          </label>
+        </div>
+      </div>
+
+      <!-- 正文字号（持久化） -->
+      <div class="wp-row" id="font-row">
+        <span>字号</span>
+        <input type="range" id="font-scale" min="12" max="22" value="17">
+        <b id="font-scale-val">17px</b>
+      </div>
+    </div>
+  </div>
+
+  <div class="tabbar" id="tabbar">
+    <div class="on" data-tab="sessions">会话</div>
+    <div data-tab="docs">文档</div>
+    <div data-tab="laws">法律库</div>
+  </div>
+
+  <!-- 会话闈㈡澘 -->
+  <div class="pane on" id="pane-sessions">
+    <button id="newchat">+ 新会话</button>
+    <div id="sess"></div>
+  </div>
+
+  <!-- 文档闈㈡澘 -->
+  <div class="pane" id="pane-docs">
+    <div class="sec" style="border-bottom:0;padding-top:0">
+      <div class="upload">
+        <button class="btn" onclick="document.getElementById('fileInput').click()">+ 娣诲姞文件</button>
+        <button class="btn" onclick="toggleImport()">导入文件夹</button>
+      </div>
+      <input type="file" id="fileInput"
+             accept=".txt,.md,.markdown,.pdf,.epub,.docx,.wps,.doc,.pptx" multiple>
+
+      <div id="importBox" style="display:none;margin-top:8px">
+        <input type="text" id="importPath" placeholder="folder path, e.g. D:\laws"
+               style="width:100%;padding:7px 9px;border:1px solid var(--line-strong);border-radius:8px;font-size:12px;outline:none;background:var(--input-bg);color:var(--text)"
+               >
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <button class="btn" id="scanBtn" onclick="scanFolder()" style="flex:1">扫描</button>
+          <button class="btn primary" id="importBtn" onclick="doImport()" style="flex:1;display:none">导入全部</button>
+        </div>
+        <div id="scanResult" style="font-size:11px;color:var(--muted);margin-top:6px;line-height:1.5"></div>
+      </div>
+
+      <div style="font-size:11px;color:var(--faint);margin-top:7px;line-height:1.6">
+        PDF / EPUB / DOCX / WPS / PPTX / TXT / MD<br>
+        放法律库里没有的资料：教材、外文法规、课件等
+      </div>
+    </div>
+
+    <div style="padding:4px 14px 6px">
+      <input type="text" id="docSearch" placeholder="搜索文档名…"
+             style="width:100%;padding:7px 10px;border:1px solid var(--line-strong);border-radius:8px;font-size:12px;outline:none;background:var(--input-bg);color:var(--text)">
+    </div>
+
+    <div id="docs"></div>
+
+    <div class="hint">
+        勾选要搜索的文档；都不勾 = 搜索全部。<br>
+      选择会随会话保存。    </div>
+  </div>
+
+  <!-- 法律库撻潰鏉?-->
+  <div class="pane" id="pane-laws">
+    <div class="sec" style="border-bottom:0;padding-bottom:6px">
+      <div style="display:flex;gap:6px">
+        <button class="btn primary" id="law-update" style="flex:1">更新法律库</button>
+        <button class="btn" id="law-refresh" title="刷新鍒楄〃">刷新</button>
+      </div>
+      <div id="law-update-status" style="display:none;margin-top:8px;font-size:11.5px;color:var(--muted);line-height:1.5"></div>
+    </div>
+
+    <div style="padding:0 14px 6px">
+      <input type="text" id="law-search-input" placeholder="搜索法规名 / 条号 / 全文…"
+             style="width:100%;padding:7px 10px;border:1px solid var(--line-strong);border-radius:8px;font-size:12px;outline:none;background:var(--input-bg);color:var(--text)">
+    </div>
+
+    <div id="law-groups" class="law-groups"></div>
+    <div id="law-list" class="law-list"></div>
+  </div>
+</div>
+
+<!-- 法律库阅读器 -->
+<div id="law-panel" style="display:none">
+  <div id="law-resizer" title="拖动调整宽度"></div>
+  <div id="law-search-results" style="display:none"></div>
+  <div id="law-viewer">
+    <div class="law-welcome">
+      <h2>法律库</h2>
+      <p>从左侧选择一部法规开始阅读。</p>
+      <p>
+        目录和正文是合一的：点章节标题可展开/折叠，<br>
+        搜索结果的「点击跳转」会直接定位到对应条文。
+    </div>
+  </div>
+  <button id="law-panel-close" title="关闭">✕</button>
+</div>
+
+    <!-- 主内容区 -->
+    <div id="main">
+      <div id="topbar">
+        <span id="chatTitle" class="title">新会话</span>
+      </div>
+
+      <div id="msgs"></div>
+      <button id="scrollBtn" onclick="scrollToBottom()" title="回到底部">↓</button>
+
+      <div id="composer">
+        <div class="box">
+          <textarea id="q" rows="1" placeholder="输入法律问题，Enter 发送…"></textarea>
+          <button id="send" title="发送">↑</button>
+        </div>
+      </div>
+
+      <div id="statusbar">
+        <!--
+          DOM 兼容别名：app.js 里写的是 $('#status') 和 $('#stat')，而 macOS 版 index.html 用的是 #statusText / #statText，这里做别名映射。
+          同时挂上 #status / #stat 别名，让 app.js 鏃犻渶淇敼鍗冲彲宸ヤ綔銆?        -->
+        <span id="statusText"><span id="status">就绪</span></span>
+        <span id="statText"><span id="stat"></span></span>
+      </div>
+    </div>
+  </div><!-- /#app-shell -->
+
+<div id="dropzone">松开以添加文档</div>
+
+<script src="/law-ui.js"></script>
+<script src="/liquid-glass.js"></script>
+<script src="/app.js"></script>
+
+<!--
+  ============================================================================
+  闃呰鍣ㄩ潰鏉挎樉绀烘ˉ鎺ワ紙浠?macOS 版）
+  ----------------------------------------------------------------------------
+         但整个阅读器面板始终不显示（面板 inline display 一直是 none）。
+        但整个阅读器面板始终不显示（面板 inline display 涓€鐩存槸 none锛夈€?
+  为什么不用 showLawPanel()？两套面板语义相反 —— macOS 版 #law-panel 默认 display:none，showLawPanel(true) 才会出现（覆盖层）；主工作区 CSS 则相反。
+         所以这里用「用户点击法条 → 打开面板」的独立桥接，逻辑只依赖 DOM，不改任何 DOM id，与 app.js / law-ui.js 无耦合。
+  触发条件（只在用户真正选了一部法规时才打开，避免一进「法律库」标签就被空白欢迎页挡住右侧）：a) 点击左侧法规列表项 .law-item
+    b) 鐐瑰嚮全文鎼滅储结果椤?.law-sr-item
+  关闭娌跨敤鍘熸湁 #law-panel-close（app.js 宸茬粦瀹?showLawPanel(false)锛夈€?  ============================================================================
+-->
+<script>
+(function () {
+  'use strict';
+
+  var PANEL_ID = 'law-panel';
+  var LIST_SEL = '#law-list, #law-search-results';
+
+  function openReaderPanel() {
+    var panel = document.getElementById(PANEL_ID);
+    if (!panel) return;
+    // 直接写内联样式，与 index.html 的 style="display:none" 同一套机制
+    panel.style.display = 'flex';
+    // 宽屏下给主区域让位（与 app.js showLawPanel 的 >1500px 策略一致）
+    var main = document.getElementById('main');
+    if (main) {
+      main.style.marginRight = window.innerWidth > 1500 ? panel.offsetWidth + 'px' : '';
+    }
+  }
+
+  // 事件委托：列表项是 law-ui.js 动态渲染的，不能逐个绑定
+  document.addEventListener('click', function (e) {
+    var t = e.target;
+    if (!t || !t.closest) return;
+    var item = t.closest('.law-item, .law-sr-item');
+    if (!item) return;
+    if (!item.closest(LIST_SEL)) return;
+    openReaderPanel();
+  }, false);
+
+  // 鏆撮湶缁欒皟璇?澶栭儴璋冪敤锛涙甯镐氦浜掍笉渚濊禆瀹?  window.__openReaderPanel = openReaderPanel;
+})();
+</script>
+</body>
+</html>

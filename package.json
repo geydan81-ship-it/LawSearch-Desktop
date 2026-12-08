@@ -1,0 +1,15 @@
+{
+  "name": "lawsearch-macos",
+  "version": "1.0.0",
+  "description": "LawSearch macOS 风格桌面版 —— 法律检索与阅读",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "serve": "node web.mjs",
+    "pack": "electron-packager . LawSearch --platform=win32 --arch=x64 --out=dist --overwrite --ignore=\"^/(shots|shots2|shots3|shots4|_backup_.*|dist|tools|lawrefbook-src)\""
+  },
+  "devDependencies": {
+    "electron": "^39.2.4"
+  }
+}
